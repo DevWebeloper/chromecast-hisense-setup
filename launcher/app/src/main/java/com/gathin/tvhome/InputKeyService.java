@@ -36,6 +36,8 @@ public class InputKeyService extends AccessibilityService {
     private GamepadPassthrough gamepads;
     /** The bound helper, for global actions Home's own key path asks for (RemoteKeys). */
     static InputKeyService running;
+    // static: the TV keeps one connection per client id, so a second bridge would keep kicking the first off.
+    private static HisenseBridge hisense;
 
     @Override
     protected void onServiceConnected() {
@@ -57,6 +59,14 @@ public class InputKeyService extends AccessibilityService {
         frontAppScancodes = RemoteKeys.parseFrontAppScancodes(config.appKeys);
         // gamepad_passthrough and volume_pauses_filter, off by default.
         if (gamepads == null) gamepads = GamepadPassthrough.start(this, config);
+        if (hisense != null) hisense.stop();
+        hisense = null;
+        String host = getString(R.string.hisense_host).trim();
+        if (!host.isEmpty()) {
+            hisense = new HisenseBridge(this, host, getString(R.string.hisense_hdmi),
+                    getResources().getStringArray(R.array.hisense_app_map));
+            hisense.start();
+        }
     }
 
     private boolean isInputKey(int keyCode) {
@@ -98,6 +108,7 @@ public class InputKeyService extends AccessibilityService {
         if (running == this) running = null;
         RemoteKeys.release(this);
         if (gamepads != null) gamepads.stop();
+        if (hisense != null) hisense.stop();
         if (consumeVolumeKeys) VolumeKeys.stop();
         super.onDestroy();
     }

@@ -3,6 +3,10 @@ plugins {
 }
 
 android {
+    lint {
+        // res/raw/hisense_client_key.pem is the VIDAA remote app's public client key (HisenseBridge), not a secret.
+        disable 'PackagedPrivateKey'
+    }
     namespace 'com.gathin.tvhome'
     compileSdk 34
 
