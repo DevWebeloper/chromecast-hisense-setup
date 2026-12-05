@@ -5,6 +5,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 import java.util.function.ToIntFunction;
 import java.util.regex.Pattern;
 
@@ -12,7 +13,8 @@ import java.util.regex.Pattern;
  * Two-button combos from app_keys entries written "KEY+KEY:target", e.g.
  * "KEYCODE_BUTTON_THUMBL+KEYCODE_BUTTON_THUMBR:wol:a1:b2:c3:d4:e5:f6" (click both sticks of a game controller
  * to wake a PC). The target fires once, when the second button goes down while the first is held. Both buttons
- * are swallowed whenever they are pressed, alone or together, so pick buttons that have no other job.
+ * are swallowed whenever they are pressed; one pressed and let go on its own, with no combo fired meanwhile, is
+ * handed back as a lone press, so it can keep a job of its own ("KEYCODE_BUTTON_THUMBL:mute").
  */
 final class Chords {
     private static final Pattern NUMERIC = Pattern.compile("[0-9]{1,4}");
@@ -32,6 +34,8 @@ final class Chords {
 
     private final List<Chord> chords;
     private final Set<Integer> down = new HashSet<>();
+    /** Keys held while a combo fired: their release is not a lone press. */
+    private final Set<Integer> used = new HashSet<>();
 
     private Chords(List<Chord> chords) {
         this.chords = chords;
@@ -63,6 +67,11 @@ final class Chords {
 
     /** True when the key is part of a combo (the caller swallows it); opens a combo this press completes. */
     boolean handle(int keyCode, boolean isDown, int repeatCount, Consumer<String> open) {
+        return handle(keyCode, isDown, repeatCount, open, key -> { });
+    }
+
+    /** As above; a member key let go without having been part of a fired combo goes to lone. */
+    boolean handle(int keyCode, boolean isDown, int repeatCount, Consumer<String> open, IntConsumer lone) {
         boolean member = false;
         for (Chord c : chords) member |= c.a == keyCode || c.b == keyCode;
         if (!member) return false;
@@ -72,11 +81,14 @@ final class Chords {
             for (Chord c : chords) {
                 if (!c.fired && down.contains(c.a) && down.contains(c.b)) {
                     c.fired = true;
+                    used.add(c.a);
+                    used.add(c.b);
                     open.accept(c.target);
                 }
             }
         } else {
-            down.remove(keyCode);
+            boolean wasDown = down.remove(keyCode);
+            if (wasDown && !used.remove(keyCode)) lone.accept(keyCode);
             for (Chord c : chords) if (!down.contains(c.a) && !down.contains(c.b)) c.fired = false;
         }
         return true;

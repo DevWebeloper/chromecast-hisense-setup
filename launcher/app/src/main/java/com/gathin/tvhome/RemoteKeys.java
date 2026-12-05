@@ -372,6 +372,7 @@ final class RemoteKeys {
     /**
      * The accessibility global action for an action word, or 0 when the target is something else. "sleep" is
      * GLOBAL_ACTION_LOCK_SCREEN, which puts a TV in standby (as the Sleep Timer add-on does); Android has it from 28.
+     * "powermenu" opens the system power menu (restart, standby), as a long press of a remote's power button does.
      */
     static int globalAction(String target, int sdk) {
         switch (target) {
@@ -379,6 +380,7 @@ final class RemoteKeys {
             case "home": return AccessibilityService.GLOBAL_ACTION_HOME;
             case "recents": return AccessibilityService.GLOBAL_ACTION_RECENTS;
             case "sleep": return sdk >= 28 ? AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN : 0;
+            case "powermenu": return AccessibilityService.GLOBAL_ACTION_POWER_DIALOG;
             default: return 0;
         }
     }
@@ -389,7 +391,7 @@ final class RemoteKeys {
      */
     static boolean isAction(String target) {
         switch (target) {
-            case "back": case "home": case "recents": case "mute": case "sleep":
+            case "back": case "home": case "recents": case "mute": case "sleep": case "powermenu":
             case "screensaver": case "settings": case "wifi": case "library": case "ignore":
                 return true;
             default:

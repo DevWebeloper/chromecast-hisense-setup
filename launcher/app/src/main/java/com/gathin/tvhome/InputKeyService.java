@@ -84,6 +84,12 @@ public class InputKeyService extends AccessibilityService {
         return h != null && h.changeSource(sourceId);
     }
 
+    /** A combo button pressed on its own: its own app_keys entry, if it has one. */
+    private void lonePress(int keyCode) {
+        String target = appKeys.get(keyCode);
+        if (target != null) RemoteKeys.launch(this, target);
+    }
+
     private boolean isInputKey(int keyCode) {
         if (keyCode == KeyEvent.KEYCODE_TV || keyCode == KeyEvent.KEYCODE_TV_INPUT) return true;
         for (int code : inputKeycodes) if (keyCode == code) return true;
@@ -96,7 +102,7 @@ public class InputKeyService extends AccessibilityService {
         Chords combos = chords;
         if (combos != null && !combos.isEmpty() && event.getAction() != KeyEvent.ACTION_MULTIPLE
                 && combos.handle(event.getKeyCode(), event.getAction() == KeyEvent.ACTION_DOWN,
-                        event.getRepeatCount(), target -> RemoteKeys.launch(this, target))) {
+                        event.getRepeatCount(), target -> RemoteKeys.launch(this, target), this::lonePress)) {
             return true;
         }
         // A scancode entry is more specific than any keycode, so it goes first.

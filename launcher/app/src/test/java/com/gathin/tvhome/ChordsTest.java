@@ -32,6 +32,26 @@ public class ChordsTest {
         assertTrue(chords("106+:home", "+107:home", "106+107:", "106+106:home", "FOO+107:home").isEmpty());
     }
 
+    @Test public void aButtonAloneIsALonePress() {
+        Chords c = chords("106+107:wol:a1:b2:c3:d4:e5:f6");
+        List<String> opened = new ArrayList<>();
+        List<Integer> lone = new ArrayList<>();
+        assertTrue(c.handle(L3, true, 0, opened::add, lone::add));
+        assertTrue(c.handle(L3, false, 0, opened::add, lone::add));
+        assertEquals(Arrays.asList(L3), lone);
+        // Both: the combo, and neither release is a lone press.
+        lone.clear();
+        c.handle(L3, true, 0, opened::add, lone::add);
+        c.handle(R3, true, 0, opened::add, lone::add);
+        c.handle(R3, false, 0, opened::add, lone::add);
+        c.handle(L3, false, 0, opened::add, lone::add);
+        assertEquals(1, opened.size());
+        assertTrue(lone.isEmpty());
+        // A release with no press seen (the helper started mid-press) is nothing.
+        c.handle(R3, false, 0, opened::add, lone::add);
+        assertTrue(lone.isEmpty());
+    }
+
     @Test public void firesOnceWhenBothAreDown() {
         Chords c = chords("KEYCODE_BUTTON_THUMBL+KEYCODE_BUTTON_THUMBR:wol:a1:b2:c3:d4:e5:f6");
         List<String> opened = new ArrayList<>();
