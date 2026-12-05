@@ -28,6 +28,8 @@ public class InputKeyService extends AccessibilityService {
     /** app_keys "front:" entries, chosen the way HomeKeyService chooses them (RemoteKeys.tap). */
     private Map<Integer, String> frontAppKeys = Collections.emptyMap();
     private Map<Integer, String> frontAppScancodes = Collections.emptyMap();
+    /** "KEY+KEY:target" app_keys entries: two buttons pressed together. */
+    private Chords chords;
     /** restore_key_services was on when the config was read: this helper is noted for ServiceRepair. */
     private boolean repairRecord;
     /** consume_volume_keys: Volume Up/Down go to VolumeKeys instead of on to the firmware. */
@@ -51,6 +53,7 @@ public class InputKeyService extends AccessibilityService {
         inputKeycodes = config.inputKeycodes;
         consumeVolumeKeys = config.consumeVolumeKeys;
         appKeys = RemoteKeys.parseAppKeys(config.appKeys);
+        chords = Chords.parse(config.appKeys, KeyEvent::keyCodeFromString);
         appScancodes = RemoteKeys.parseAppScancodes(config.appKeys);
         RemoteKeys.applyKeyFilter(this, config.keyFilter);
         holdAppKeys = RemoteKeys.parseHoldAppKeys(config.appKeys);
@@ -84,6 +87,12 @@ public class InputKeyService extends AccessibilityService {
     @Override
     protected boolean onKeyEvent(KeyEvent event) {
         if (consumeVolumeKeys && VolumeKeys.handle(this, event)) return true;
+        Chords combos = chords;
+        if (combos != null && !combos.isEmpty() && event.getAction() != KeyEvent.ACTION_MULTIPLE
+                && combos.handle(event.getKeyCode(), event.getAction() == KeyEvent.ACTION_DOWN,
+                        event.getRepeatCount(), target -> RemoteKeys.launch(this, target))) {
+            return true;
+        }
         // A scancode entry is more specific than any keycode, so it goes first.
         if (RemoteKeys.handle(this, event, RemoteKeys.tap(appScancodes.get(event.getScanCode()),
                 frontAppScancodes.get(event.getScanCode())),
