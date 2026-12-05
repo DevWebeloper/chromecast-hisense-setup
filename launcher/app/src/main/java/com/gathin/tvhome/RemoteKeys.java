@@ -191,6 +191,34 @@ final class RemoteKeys {
 
     /** Created on first use: building a Handler while the class loads breaks the JVM tests. */
     private static Presses presses;
+    // A button mapped to volup/voldown (and no hold target) works like a TV remote's volume key: one step on
+    // press, then a step every VOLUME_REPEAT_MS while held. VOLUME_MAX_STEPS stops it if a release never arrives.
+    private static final long VOLUME_FIRST_REPEAT_MS = 400, VOLUME_REPEAT_MS = 150;
+    private static final int VOLUME_MAX_STEPS = 40;
+    private static final Map<String, Runnable> volumeHeld = new HashMap<>();
+
+    private static void repeatVolume(Context ctx, KeyEvent event, String button, String target) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            // Both key services get every event: the second copy finds the button already held.
+            if (event.getRepeatCount() != 0 || volumeHeld.containsKey(button)) return;
+            Handler handler = new Handler(Looper.getMainLooper());
+            runAction(ctx, target);
+            Runnable again = new Runnable() {
+                private int steps;
+
+                @Override public void run() {
+                    if (volumeHeld.get(button) != this) return;
+                    runAction(ctx, target);
+                    if (++steps < VOLUME_MAX_STEPS) handler.postDelayed(this, VOLUME_REPEAT_MS);
+                    else volumeHeld.remove(button, this);   // a lost release must not block the next press
+                }
+            };
+            volumeHeld.put(button, again);
+            handler.postDelayed(again, VOLUME_FIRST_REPEAT_MS);
+        } else if (event.getAction() == KeyEvent.ACTION_UP) {
+            volumeHeld.remove(button);   // its Runnable sees it is no longer held and stops
+        }
+    }
 
     /**
      * Consumes a key mapped by either list: the hold app opens once the button has been down for HOLD_MS, the
@@ -206,6 +234,10 @@ final class RemoteKeys {
             });
         }
         String button = event.getDeviceId() + ":" + event.getKeyCode() + ":" + event.getScanCode();
+        if (holdApp == null && app != null && volumeDirection(app) != 0) {
+            repeatVolume(ctx, event, button, app);
+            return true;
+        }
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             presses.down(button, event.getEventTime(), event.getRepeatCount(), holdApp, ctx,
                     target -> launch(ctx, target));
