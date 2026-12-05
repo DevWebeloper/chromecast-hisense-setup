@@ -6,7 +6,7 @@ addresses are left out: put your own in where you see `<pc-ip>`, `<pc-mac>`, `<t
 
 ## What is applied
 
-**Chromecast with Google TV (Android 14)**
+**Chromecast with Google TV (Android 14), launcher 3.6**
 - Debloated with cleanyourtv: the 17 packages in [`chromecast/disabled-packages.txt`](chromecast/disabled-packages.txt)
   are disabled (never uninstalled; `tools/restore.sh` brings them back). The stock launcher is one of them.
 - Keep `com.google.android.tungsten.setupwraith` enabled: casting fails with "Untrusted device" without it.
@@ -21,8 +21,8 @@ addresses are left out: put your own in where you see `<pc-ip>`, `<pc-mac>`, `<t
   - sends the Shahid button to the Chromecast's Home, unless the TV is on another input (the PC);
   - sends controller volume and mute to the TV itself.
 - [`tv/hisense.py`](tv/hisense.py) controls the TV from the PC: `info`, `key KEY_POWER`, `source HDMI1`.
-  It needs `paho-mqtt` and the TV's client certificate in `tv/keys/`. That file is not included here; it
-  is the one published by the open-source Hisense remote projects. It uses a different client ID from the
+  It needs `paho-mqtt` and the TV's client certificate in `tv/keys/`: the same public certificate the
+  launcher carries in `launcher/app/src/main/res/raw/hisense_client_*.pem` (from the open-source Hisense remote projects). It uses a different client ID from the
   launcher, so both can stay connected. The first time, run `hisense.py pair` and type the code the TV shows.
 
 **PC (CachyOS, GNOME, Wayland)**
