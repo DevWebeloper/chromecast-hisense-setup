@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""PC display modes, shared by the game controller on the Chromecast and a keyboard shortcut.
+
+  pc-display tv       desktop on the TV only (HDMI-1); the TV switches to this PC (HDMI1)
+  pc-display desk     laptop + Philips 34" (no TV); the TV goes back to the Chromecast (HDMI2)
+  pc-display toggle   tv <-> desk. Within 90 s of waking from sleep it always picks tv,
+                      since the controller sends wake + toggle together to show the PC on the TV.
+  pc-display status   prints tv, desk or other
+
+Called by ~/.local/bin/chromecast-sleep-endpoint.py (GET /display/<mode>/<token>) and by the
+GNOME shortcut Super+F8. The TV input is switched with ~/Projects/chromecast-hisense-setup/vidaa-control.
+"""
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+VIDAA = Path.home() / "Projects/chromecast-hisense-setup/vidaa-control"
+LAYOUTS = {
+    "tv": ["-L", "--primary", "-M", "HDMI-1", "--mode", "1920x1080@120.000"],
+    # Same layout as toggle-monitor-layout.py's DUAL: Philips main, laptop at scale 2 to its lower left.
+    "desk": ["-L", "--scale", "2", "--x", "0", "--y", "640", "-M", "eDP-1", "--mode", "2560x1600@165.000",
+             "-L", "--primary", "--x", "1280", "--y", "0", "-M", "DP-1", "--mode", "3440x1440@180.000",
+             "--color-mode", "default"],
+}
+TV_INPUT = {"tv": "HDMI1", "desk": "HDMI2"}
+
+
+def status():
+    out = subprocess.run(["gdctl", "show"], capture_output=True, text=True, timeout=10).stdout
+    logical = out.split("Logical monitors:", 1)[-1]
+    on = {c for c in ("HDMI-1", "DP-1", "eDP-1") if "──" + c + " " in logical}
+    if on == {"HDMI-1"}:
+        return "tv"
+    if "DP-1" in on and "HDMI-1" not in on:
+        return "desk"
+    return "other"
+
+
+def resumed_recently(seconds=90):
+    """True when this PC woke from sleep in the last `seconds` (systemd logs the suspend unit on resume)."""
+    r = subprocess.run(["journalctl", "-b", "-q", "-u", "systemd-suspend.service", "-o", "short-unix",
+                        "-n", "1", "--no-pager"], capture_output=True, text=True, timeout=10)
+    try:
+        return time.time() - float(r.stdout.split()[0]) < seconds
+    except (IndexError, ValueError):
+        return False
+
+
+def apply(mode):
+    try:
+        r = subprocess.run(["gdctl", "set", *LAYOUTS[mode]], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as e:
+        print("gdctl: %s" % e, file=sys.stderr)
+        return False
+    if r.returncode != 0:
+        # Not in GNOME (Steam Game Mode, the login screen) or a screen missing: leave the TV input alone too.
+        print("gdctl: " + (r.stderr.strip().splitlines() or ["exit %d" % r.returncode])[-1], file=sys.stderr)
+        return False
+    # The TV input in the background: the TV can take a few seconds to answer.
+    subprocess.Popen([str(VIDAA / "venv/bin/python"), "-I", str(VIDAA / "hisense.py"), "source", TV_INPUT[mode]],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return True
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "status"
+    if cmd == "status":
+        print(status())
+        return 0
+    if cmd == "toggle":
+        cmd = "tv" if resumed_recently() or status() != "tv" else "desk"
+    if cmd not in LAYOUTS:
+        print(__doc__, file=sys.stderr)
+        return 2
+    ok = apply(cmd)
+    print(cmd if ok else cmd + " failed")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

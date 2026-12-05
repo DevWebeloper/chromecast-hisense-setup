@@ -1,0 +1,24 @@
+{
+  "wallpaper": true,
+  "wallpaper_dim": 15,
+  "dock_opacity": 70,
+  "ambient_glow": false,
+  "app_keys": [
+    "190:com.google.android.youtube.tv",
+    "191:com.stremio.one",
+    "KEYCODE_BUTTON_MODE:sleep",
+    "hold:KEYCODE_BUTTON_MODE:powermenu",
+    "KEYCODE_BUTTON_START:com.gathin.tvhome/.MainActivity",
+    "KEYCODE_BUTTON_L2:voldown",
+    "KEYCODE_BUTTON_R2:volup",
+    "KEYCODE_BUTTON_THUMBL:mute",
+    "KEYCODE_BUTTON_THUMBR:playpause",
+    "KEYCODE_BUTTON_X:tvsource:HDMI2 ; com.stremio.one",
+    "KEYCODE_BUTTON_Y:tvsource:HDMI2 ; com.google.android.youtube.tv",
+    "KEYCODE_BUTTON_THUMBL+KEYCODE_BUTTON_THUMBR:wol:<pc-mac>",
+    "KEYCODE_BUTTON_L1:wol:<pc-mac> ; http://<pc-ip>:8377/display/toggle/<token>",
+    "KEYCODE_BUTTON_R1:tvsource:HDMI2 ; com.gathin.tvhome/.MainActivity ; http://<pc-ip>:8377/display/desk/<token>",
+    "hold:KEYCODE_BUTTON_L1:rewind",
+    "hold:KEYCODE_BUTTON_R1:fastforward"
+  ]
+}

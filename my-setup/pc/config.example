@@ -1,0 +1,2 @@
+port=8377
+token=<a long random string, e.g. from: openssl rand -hex 16>

@@ -1,0 +1,10 @@
+[Unit]
+Description=Chromecast sleep endpoint (GET /sleep/<token> suspends this PC)
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/bin/chromecast-sleep-endpoint.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
