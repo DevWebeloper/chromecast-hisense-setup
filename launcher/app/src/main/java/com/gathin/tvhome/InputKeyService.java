@@ -78,6 +78,12 @@ public class InputKeyService extends AccessibilityService {
         return h != null && h.sendKey(key);
     }
 
+    /** Switches the Hisense TV's input through the bridge; false when there is no bridge or no connection. */
+    static boolean tvSource(String sourceId) {
+        HisenseBridge h = hisense;
+        return h != null && h.changeSource(sourceId);
+    }
+
     private boolean isInputKey(int keyCode) {
         if (keyCode == KeyEvent.KEYCODE_TV || keyCode == KeyEvent.KEYCODE_TV_INPUT) return true;
         for (int code : inputKeycodes) if (keyCode == code) return true;

@@ -349,6 +349,20 @@ final class HisenseBridge implements Runnable {
         return true;
     }
 
+    /** Switches the TV to one of its inputs ("HDMI1", "HDMI2", "TV"); false when there is no connection. */
+    boolean changeSource(String sourceId) {
+        if (out == null) return false;
+        new Thread(() -> {
+            try {
+                publish("/remoteapp/tv/ui_service/" + CLIENT_ID + "/actions/changesource",
+                        "{\"sourceid\":\"" + sourceId.replace("\"", "") + "\"}");
+            } catch (IOException e) {
+                Log.w(TAG, "changesource " + sourceId + ": " + e);
+            }
+        }, "hisense-source").start();
+        return true;
+    }
+
     // --- minimal MQTT 3.1.1 (QoS 0 only) ---
 
     private synchronized void send(byte[] p) throws IOException {

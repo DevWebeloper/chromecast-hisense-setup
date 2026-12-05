@@ -393,6 +393,14 @@ final class RemoteKeys {
             WakeOnLan.send(target.substring("wol:".length()));
             return true;
         }
+        if (target.startsWith("tvsource:")) {
+            InputKeyService.tvSource(target.substring("tvsource:".length()).trim());
+            return true;
+        }
+        if (target.startsWith("http://")) {
+            LanGet.send(target);
+            return true;
+        }
         if (!isAction(target)) return false;
         int global = globalAction(target, Build.VERSION.SDK_INT);
         if (global != 0) {
@@ -477,7 +485,18 @@ final class RemoteKeys {
     /** Opens an app from a remote button: its TV entry if it has one, else its phone entry. An "input:<id>" target
      *  switches to that TV input (an HDMI port) instead, an action word runs that action, and a
      *  "package/.Activity" target opens that activity. */
+    /** The targets of "a ; b ; c", run in order by one button; blanks dropped. */
+    static List<String> sequence(String target) {
+        List<String> parts = new ArrayList<>();
+        for (String part : target.split(";")) if (!part.trim().isEmpty()) parts.add(part.trim());
+        return parts;
+    }
+
     static void launch(Context ctx, String pkg) {
+        if (pkg != null && pkg.indexOf(';') >= 0) {
+            for (String part : sequence(pkg)) launch(ctx, part);
+            return;
+        }
         if (pkg == null || runAction(ctx, pkg)) return;
         if (INPUTS.equals(pkg)) {
             // This launcher's own Inputs menu, as InputsRequestActivity opens it: addressed to Home directly, so a

@@ -233,7 +233,9 @@
          mute (toggles the sound, with the TV's volume bar), volup / voldown (one volume step), playpause, rewind, fastforward, next, previous (a media
          key to the app that is playing), wol:<mac> (wakes a computer with Wake-on-LAN). Two buttons pressed
          together are written "KEY+KEY:target", e.g. KEYCODE_BUTTON_THUMBL+KEYCODE_BUTTON_THUMBR:wol:<mac> (both
-         stick clicks); those two buttons then do nothing alone. sleep (standby, Android 9 and later), screensaver (the
+         stick clicks); those two buttons then do nothing alone. tvsource:HDMI1 switches the Hisense TV's input (bridge), http://host:port/path
+         sends one GET to a computer on the network (retried ~45 s, e.g. after wol:), and "a ; b ; c" runs several
+         targets from one button. sleep (standby, Android 9 and later), screensaver (the
          one chosen in the TV's settings, or the launcher's clock), settings, wifi, library (Home with the App
          library open; with app_library off it only brings Home forward, so a remote's Apps button, which sends
          284 KEYCODE_ALL_APPS, can open it: 284:library) or ignore (swallows the button: it
