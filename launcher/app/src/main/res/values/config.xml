@@ -230,7 +230,8 @@
          switches to that TV input, e.g. scan:227:input:com.tcl.tvinput/.passthroughinput.TvPassThroughService/HW1413744640
          for HDMI 3 on a TCL Smart TV Pro; the ids are in `tools/tv.py 'dumpsys tv_input'` (hdmi_port=N under
          TvInputHardwareInfo). An action word in place of a package runs that action instead: back, home, recents,
-         mute (toggles the sound, with the TV's volume bar), sleep (standby, Android 9 and later), screensaver (the
+         mute (toggles the sound, with the TV's volume bar), volup / voldown (one volume step), playpause, rewind, fastforward, next, previous (a media
+         key to the app that is playing), sleep (standby, Android 9 and later), screensaver (the
          one chosen in the TV's settings, or the launcher's clock), settings, wifi, library (Home with the App
          library open; with app_library off it only brings Home forward, so a remote's Apps button, which sends
          284 KEYCODE_ALL_APPS, can open it: 284:library) or ignore (swallows the button: it
@@ -248,6 +249,17 @@
          to omit. -->
     <string-array name="app_keys" translatable="false">
         <item>190:com.google.android.youtube.tv</item>
+        <!-- Game controller (8BitDo Ultimate, Xbox) as the remote. Home opens this launcher directly: on this
+             Chromecast the system Home goes to setupwraith's RecoveryActivity. -->
+        <item>KEYCODE_BUTTON_MODE:com.gathin.tvhome/.MainActivity</item>
+        <item>hold:KEYCODE_BUTTON_MODE:sleep</item>
+        <item>KEYCODE_BUTTON_START:playpause</item>
+        <item>KEYCODE_BUTTON_L1:rewind</item>
+        <item>KEYCODE_BUTTON_R1:fastforward</item>
+        <item>KEYCODE_BUTTON_L2:voldown</item>
+        <item>KEYCODE_BUTTON_R2:volup</item>
+        <item>KEYCODE_BUTTON_X:mute</item>
+        <item>KEYCODE_BUTTON_Y:com.google.android.youtube.tv</item>
     </string-array>
 
     <!-- Hisense VIDAA TV this device is plugged into: when the TV starts one of the apps in hisense_app_map (its

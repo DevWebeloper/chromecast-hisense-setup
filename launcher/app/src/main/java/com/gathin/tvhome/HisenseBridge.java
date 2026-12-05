@@ -332,6 +332,23 @@ final class HisenseBridge implements Runnable {
         }
     }
 
+    /**
+     * Presses one of the TV remote's keys on the TV itself (KEY_VOLUMEUP, KEY_VOLUMEDOWN, KEY_MUTE), so a game
+     * controller changes the TV's volume rather than the Chromecast's own output level. Sent off the caller's
+     * (main) thread. False when there is no connection to the TV, for the caller to fall back.
+     */
+    boolean sendKey(String key) {
+        if (out == null) return false;
+        new Thread(() -> {
+            try {
+                publish("/remoteapp/tv/remote_service/" + CLIENT_ID + "/actions/sendkey", key);
+            } catch (IOException e) {
+                Log.w(TAG, "sendkey " + key + ": " + e);
+            }
+        }, "hisense-key").start();
+        return true;
+    }
+
     // --- minimal MQTT 3.1.1 (QoS 0 only) ---
 
     private synchronized void send(byte[] p) throws IOException {

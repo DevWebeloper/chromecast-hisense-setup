@@ -361,8 +361,30 @@ final class RemoteKeys {
             case "screensaver": case "settings": case "wifi": case "library": case "ignore":
                 return true;
             default:
-                return false;
+                return mediaKey(target) != 0 || volumeDirection(target) != 0;
         }
+    }
+
+    /**
+     * The media key a media word sends to the app that is playing, or 0. For a game controller standing in for
+     * the remote: "KEYCODE_BUTTON_START:playpause", "KEYCODE_BUTTON_L1:rewind".
+     */
+    static int mediaKey(String target) {
+        switch (target) {
+            case "playpause": return KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+            case "rewind": return KeyEvent.KEYCODE_MEDIA_REWIND;
+            case "fastforward": return KeyEvent.KEYCODE_MEDIA_FAST_FORWARD;
+            case "next": return KeyEvent.KEYCODE_MEDIA_NEXT;
+            case "previous": return KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+            default: return 0;
+        }
+    }
+
+    /** AudioManager direction for "volup" / "voldown" (one step, as VolumeKeys applies a remote's), or 0. */
+    static int volumeDirection(String target) {
+        if ("volup".equals(target)) return AudioManager.ADJUST_RAISE;
+        if ("voldown".equals(target)) return AudioManager.ADJUST_LOWER;
+        return 0;
     }
 
     /** Runs an action word; false for an app or an input. Needs no permission the launcher does not already have. */
@@ -377,8 +399,28 @@ final class RemoteKeys {
             if (service != null) service.performGlobalAction(global);
             return true;
         }
+        int media = mediaKey(target);
+        int direction = volumeDirection(target);
+        if (direction != 0) {
+            // The Hisense TV's own volume when the bridge is connected; otherwise this device's output level.
+            if (InputKeyService.tvKey(direction == AudioManager.ADJUST_RAISE ? "KEY_VOLUMEUP" : "KEY_VOLUMEDOWN")) {
+                return true;
+            }
+            AudioManager audio = ctx.getSystemService(AudioManager.class);
+            if (audio != null) audio.adjustVolume(direction, AudioManager.FLAG_SHOW_UI);
+            return true;
+        }
+        if (media != 0) {
+            AudioManager audio = ctx.getSystemService(AudioManager.class);
+            if (audio != null) {
+                audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, media));
+                audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, media));
+            }
+            return true;
+        }
         switch (target) {
             case "mute":
+                if (InputKeyService.tvKey("KEY_MUTE")) break;   // the Hisense TV's own mute, as for volup/voldown
                 // The media stream a TV plays everything on, with its own volume bar, as a remote's mute button would.
                 AudioManager audio = ctx.getSystemService(AudioManager.class);
                 if (audio != null) audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,

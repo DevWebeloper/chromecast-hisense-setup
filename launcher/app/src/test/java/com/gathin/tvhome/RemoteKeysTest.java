@@ -1,6 +1,8 @@
 package com.gathin.tvhome;
 
 import android.accessibilityservice.AccessibilityService;
+import android.media.AudioManager;
+import android.view.KeyEvent;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -161,6 +163,21 @@ public class RemoteKeysTest {
         assertFalse(RemoteKeys.isAction("com.netflix.ninja"));
         assertFalse(RemoteKeys.isAction("input:com.tcl.tvinput/.passthroughinput.TvPassThroughService/HW1"));
         assertFalse(RemoteKeys.isAction("Mute"));
+    }
+
+    @Test public void mediaAndVolumeWords() {
+        for (String word : new String[] {"playpause", "rewind", "fastforward", "next", "previous", "volup", "voldown"}) {
+            assertTrue(word, RemoteKeys.isAction(word));
+        }
+        assertEquals(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, RemoteKeys.mediaKey("playpause"));
+        assertEquals(KeyEvent.KEYCODE_MEDIA_REWIND, RemoteKeys.mediaKey("rewind"));
+        assertEquals(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, RemoteKeys.mediaKey("fastforward"));
+        assertEquals(KeyEvent.KEYCODE_MEDIA_NEXT, RemoteKeys.mediaKey("next"));
+        assertEquals(KeyEvent.KEYCODE_MEDIA_PREVIOUS, RemoteKeys.mediaKey("previous"));
+        assertEquals(0, RemoteKeys.mediaKey("volup"));
+        assertEquals(AudioManager.ADJUST_RAISE, RemoteKeys.volumeDirection("volup"));
+        assertEquals(AudioManager.ADJUST_LOWER, RemoteKeys.volumeDirection("voldown"));
+        assertEquals(0, RemoteKeys.volumeDirection("playpause"));
     }
 
     @Test public void globalActions() {
