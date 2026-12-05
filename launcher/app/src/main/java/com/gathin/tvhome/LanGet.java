@@ -13,8 +13,9 @@ import java.util.regex.Pattern;
 /**
  * "http://host:port/path" target: one plain HTTP GET to a computer on the local network, e.g. a PC's own small
  * endpoint that switches its screens. A bare socket, as HisenseBridge's DIAL calls: Android's cleartext policy
- * would otherwise need every address listed in advance. Retried for a while, so a GET sent right after "wol:"
- * still lands once the PC is awake.
+ * would otherwise need every address listed in advance. Retried for a while while the PC does not answer, so a
+ * GET sent right after "wol:" still lands once the PC is awake. Any answer ends it but 503 ("not ready yet"):
+ * repeating a request the PC answered with an error would only repeat the failure.
  */
 final class LanGet {
     private static final String TAG = "LanGet";
@@ -43,7 +44,7 @@ final class LanGet {
         return new Url(m.group(1), port, m.group(3) == null ? "/" : m.group(3));
     }
 
-    /** Sends the GET off the caller's (main) thread, retrying until a 2xx answer or about 45 seconds pass. */
+    /** Sends the GET off the caller's (main) thread, retrying until the PC answers (503 aside) or about 45 seconds pass. */
     static void send(String url) {
         Url u = parse(url);
         if (u == null) {
@@ -56,7 +57,7 @@ final class LanGet {
                 try {
                     int status = get(u);
                     Log.i(TAG, u.host + ":" + u.port + " answered " + status);   // never the path: it holds a token
-                    if (status / 100 == 2 || status == 403 || status == 404) return;
+                    if (status != 503) return;
                 } catch (IOException e) {
                     Log.i(TAG, u.host + ":" + u.port + " not answering yet: " + e.getClass().getSimpleName());
                 }

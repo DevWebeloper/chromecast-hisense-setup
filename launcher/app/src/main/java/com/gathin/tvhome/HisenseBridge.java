@@ -60,6 +60,11 @@ final class HisenseBridge implements Runnable {
     private volatile long unnamedAppSince;
     private volatile boolean sawMenu27;
     private volatile long lastRedirect;
+    // The input the TV last reported ("HDMI1", "HDMI2", "TV"); null until it says. Ends in ".../ui_service/state".
+    private static final String TOPIC_STATE_END = "/ui_service/state";
+    private static final Pattern STATE_SOURCE = Pattern.compile("\"statetype\":\"sourceswitch\"");
+    private static final Pattern SOURCE_ID = Pattern.compile("\"sourceid\":\"([^\"]+)\"");
+    private volatile String tvSource;
 
     /** appMap entries: "DialName=package", e.g. Netflix=com.stremio.one, AmazonInstantVideo=...youtube.tv */
     HisenseBridge(Context ctx, String host, String hdmi, String[] appMap) {
@@ -104,7 +109,14 @@ final class HisenseBridge implements Runnable {
             long since = unnamedAppSince;
             if (since > 0 && System.currentTimeMillis() - since > 2_500) {
                 unnamedAppSince = 0;
-                if (!sawMenu27 && lastRedirect < since) goHome();
+                String source = tvSource;
+                if (source != null && !source.equalsIgnoreCase(hdmi)) {
+                    // On another input (a PC on HDMI1): a source that loses its signal, as a PC does when it
+                    // restarts, reads the same as the Shahid button. Leave the TV where the person put it.
+                    if (!sawMenu27) Log.i(TAG, "unnamed app while on " + source + ": staying there");
+                } else if (!sawMenu27 && lastRedirect < since) {
+                    goHome();
+                }
             }
             sleep(System.currentTimeMillis() < fastPollUntil ? 150 : 500);
         }
@@ -124,6 +136,7 @@ final class HisenseBridge implements Runnable {
     }
 
     private void switchToHdmi() {
+        tvSource = hdmi;
         try {
             publish("/remoteapp/tv/ui_service/" + CLIENT_ID + "/actions/changesource", "{\"sourceid\":\"" + hdmi + "\"}");
         } catch (IOException e) {
@@ -284,6 +297,8 @@ final class HisenseBridge implements Runnable {
                 byte[] ack = read(in);
                 if (ack.length < 2 || ack[1] != 0) throw new IOException("refused " + (ack.length > 1 ? ack[1] : -1));
                 send(subscribePacket("/remoteapp/mobile/#"));
+                // Ask which input is on now; the answer comes back as a state message (onPublish).
+                publish("/remoteapp/tv/ui_service/" + CLIENT_ID + "/actions/gettvstate", "");
                 Log.i(TAG, "connected to " + h);
                 ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(PREF_HOST, h).apply();
                 long lastPing = System.currentTimeMillis();
@@ -310,14 +325,30 @@ final class HisenseBridge implements Runnable {
         }
     }
 
+    /**
+     * The input in a TV state message ({"statetype":"sourceswitch","sourceid":"HDMI1",...}), or null when the
+     * message is about something else (an app, standby).
+     */
+    static String sourceOf(String state) {
+        if (state == null || !STATE_SOURCE.matcher(state).find()) return null;
+        Matcher m = SOURCE_ID.matcher(state);
+        return m.find() ? m.group(1) : null;
+    }
+
     private void onPublish(int head, byte[] b) {
         int tlen = ((b[0] & 0xff) << 8) | (b[1] & 0xff);
         String topic = new String(b, 2, tlen, StandardCharsets.UTF_8);
-        if (!TOPIC_PICTURE.equals(topic)) return;
-        // Any picture change (a new app or input) means: look at DIAL closely for the next few seconds.
-        fastPollUntil = System.currentTimeMillis() + 4_000;
+        boolean picture = TOPIC_PICTURE.equals(topic);
+        if (!picture && !topic.endsWith(TOPIC_STATE_END)) return;
         String payload = new String(b, 2 + tlen + (((head >> 1) & 3) > 0 ? 2 : 0),
                 b.length - 2 - tlen - (((head >> 1) & 3) > 0 ? 2 : 0), StandardCharsets.UTF_8).replaceAll("\\s+", "");
+        if (!picture) {
+            String source = sourceOf(payload);
+            if (source != null) tvSource = source;
+            return;
+        }
+        // Any picture change (a new app or input) means: look at DIAL closely for the next few seconds.
+        fastPollUntil = System.currentTimeMillis() + 4_000;
         Matcher m = MENU.matcher(payload);
         if (!m.find()) return;
         if ("6".equals(m.group(1))) {
@@ -352,6 +383,7 @@ final class HisenseBridge implements Runnable {
     /** Switches the TV to one of its inputs ("HDMI1", "HDMI2", "TV"); false when there is no connection. */
     boolean changeSource(String sourceId) {
         if (out == null) return false;
+        tvSource = sourceId;   // the TV's own state message confirms it a moment later
         new Thread(() -> {
             try {
                 publish("/remoteapp/tv/ui_service/" + CLIENT_ID + "/actions/changesource",
