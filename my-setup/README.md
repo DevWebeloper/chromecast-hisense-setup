@@ -36,6 +36,9 @@ addresses are left out: put your own in where you see `<pc-ip>`, `<pc-mac>`, `<t
   - `tv`: desktop on the TV only (HDMI-1); the TV goes to HDMI1;
   - `desk`: laptop + Philips monitor; the TV goes back to the Chromecast;
   - `toggle`: swaps the two (always `tv` within 90 s of waking from sleep).
+
+  Outside GNOME (Steam Game Mode, the login screen) only the TV input switches, and `toggle` flips the input
+  `pc-display` set last. In GNOME a failed layout (a screen off) leaves the TV input alone.
 - GNOME shortcut **Super+F8** runs `pc-display toggle`.
 - Wake-on-LAN is on for the wired card (`ethtool -s <card> wol g`).
 - The firewall allows port 8377 from the LAN only.

@@ -7,9 +7,15 @@
                       since the controller sends wake + toggle together to show the PC on the TV.
   pc-display status   prints tv, desk or other
 
+Outside GNOME (Steam Game Mode, the login screen) there is no screen layout to change, so only the TV
+input switches: the TV still shows this PC on HDMI1 or the Chromecast on HDMI2. There, toggle flips
+the input this script set last (see LAST_INPUT).
+
 Called by ~/.local/bin/chromecast-sleep-endpoint.py (GET /display/<mode>/<token>) and by the
 GNOME shortcut Super+F8. The TV input is switched with ~/Projects/chromecast-hisense-setup/vidaa-control.
 """
+import os
+import shutil
 import subprocess
 import sys
 import time
@@ -24,10 +30,36 @@ LAYOUTS = {
              "--color-mode", "default"],
 }
 TV_INPUT = {"tv": "HDMI1", "desk": "HDMI2"}
+# The mode whose TV input this script sent last. Outside GNOME there is no layout to read, so toggle
+# flips this instead. It goes stale when the TV remote changes the input: then one press re-sends the
+# input the TV already shows, and the next one flips it.
+LAST_INPUT = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pc-display/last-input"
+
+
+def gnome_display():
+    """True when GNOME's screen settings answer, so gdctl can change the layout.
+
+    False in Steam Game Mode (gamescope owns the screen; a GNOME kept in the background is not on it) and
+    on the login screen. The 3 s ping stops a frozen or missing GNOME from turning a button press into a
+    15 s wait: gdctl answers "Destination does not exist" when GNOME is gone, but hangs on a frozen one.
+    """
+    if shutil.which("pgrep") and subprocess.run(["pgrep", "-x", "gamescope"],
+                                                stdout=subprocess.DEVNULL).returncode == 0:
+        return False
+    try:
+        r = subprocess.run(["busctl", "--user", "--timeout=3", "call", "org.gnome.Mutter.DisplayConfig",
+                            "/org/gnome/Mutter/DisplayConfig", "org.freedesktop.DBus.Peer", "Ping"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
 
 
 def status():
-    out = subprocess.run(["gdctl", "show"], capture_output=True, text=True, timeout=10).stdout
+    try:
+        out = subprocess.run(["gdctl", "show"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "other"
     logical = out.split("Logical monitors:", 1)[-1]
     on = {c for c in ("HDMI-1", "DP-1", "eDP-1") if "──" + c + " " in logical}
     if on == {"HDMI-1"}:
@@ -35,6 +67,13 @@ def status():
     if "DP-1" in on and "HDMI-1" not in on:
         return "desk"
     return "other"
+
+
+def last_input():
+    try:
+        return LAST_INPUT.read_text().strip()
+    except OSError:
+        return ""
 
 
 def resumed_recently(seconds=90):
@@ -47,20 +86,38 @@ def resumed_recently(seconds=90):
         return False
 
 
-def apply(mode):
+def set_tv_input(mode):
+    """Sends the TV input in the background (the TV can take a few seconds to answer) and remembers it."""
+    try:
+        subprocess.Popen([str(VIDAA / "venv/bin/python"), "-I", str(VIDAA / "hisense.py"), "source",
+                          TV_INPUT[mode]],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        print("hisense.py: %s" % e, file=sys.stderr)
+        return False
+    try:
+        LAST_INPUT.parent.mkdir(parents=True, exist_ok=True)
+        LAST_INPUT.write_text(mode + "\n")
+    except OSError:
+        pass  # only toggle outside GNOME reads it
+    return True
+
+
+def apply(mode, gnome):
+    if not gnome:
+        print("no GNOME screen settings (Game Mode or the login screen): TV input only", file=sys.stderr)
+        return set_tv_input(mode)
     try:
         r = subprocess.run(["gdctl", "set", *LAYOUTS[mode]], capture_output=True, text=True, timeout=15)
     except (OSError, subprocess.SubprocessError) as e:
         print("gdctl: %s" % e, file=sys.stderr)
         return False
     if r.returncode != 0:
-        # Not in GNOME (Steam Game Mode, the login screen) or a screen missing: leave the TV input alone too.
+        # In GNOME but the layout failed (a screen unplugged or off): leave the TV input alone, so the TV
+        # does not switch to a PC input that shows nothing.
         print("gdctl: " + (r.stderr.strip().splitlines() or ["exit %d" % r.returncode])[-1], file=sys.stderr)
         return False
-    # The TV input in the background: the TV can take a few seconds to answer.
-    subprocess.Popen([str(VIDAA / "venv/bin/python"), "-I", str(VIDAA / "hisense.py"), "source", TV_INPUT[mode]],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    return True
+    return set_tv_input(mode)
 
 
 def main(argv):
@@ -68,12 +125,14 @@ def main(argv):
     if cmd == "status":
         print(status())
         return 0
-    if cmd == "toggle":
-        cmd = "tv" if resumed_recently() or status() != "tv" else "desk"
-    if cmd not in LAYOUTS:
+    if cmd not in LAYOUTS and cmd != "toggle":
         print(__doc__, file=sys.stderr)
         return 2
-    ok = apply(cmd)
+    gnome = gnome_display()
+    if cmd == "toggle":
+        current = status() if gnome else last_input()
+        cmd = "tv" if resumed_recently() or current != "tv" else "desk"
+    ok = apply(cmd, gnome)
     print(cmd if ok else cmd + " failed")
     return 0 if ok else 1
 

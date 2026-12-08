@@ -39,7 +39,7 @@ def apply_layout(name):
     except (OSError, subprocess.SubprocessError):
         return None
     out = r.stdout.strip()
-    if r.returncode != 0 and r.stderr.strip():
+    if r.stderr.strip():  # the failure reason, or "TV input only" outside GNOME
         print("pc-display %s: %s" % (name, r.stderr.strip().splitlines()[-1]), flush=True)
     return out if r.returncode == 0 and out in ("tv", "desk") else None
 
