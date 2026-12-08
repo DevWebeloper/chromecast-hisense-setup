@@ -77,6 +77,36 @@ public class ChordsTest {
         assertFalse(c.handle(START, true, 0, opened::add));
     }
 
+    @Test public void resetForgetsAButtonWhoseReleaseWasLost() {
+        Chords c = chords("106+107:wol", "106:mute", "107:playpause");
+        List<String> opened = new ArrayList<>();
+        List<Integer> lone = new ArrayList<>();
+        // L3 goes down and the controller drops off: no UP. Without the reset, R3 alone would now fire the combo.
+        c.handle(L3, true, 0, opened::add, lone::add);
+        c.reset();
+        c.handle(R3, true, 0, opened::add, lone::add);
+        c.handle(R3, false, 0, opened::add, lone::add);
+        assertTrue(opened.isEmpty());
+        assertEquals(Arrays.asList(R3), lone);
+        // L3's UP, should it still come, is no lone press; and the combo still works afterwards.
+        c.handle(L3, false, 0, opened::add, lone::add);
+        assertEquals(Arrays.asList(R3), lone);
+        c.handle(L3, true, 0, opened::add, lone::add);
+        c.handle(R3, true, 0, opened::add, lone::add);
+        assertEquals(Arrays.asList("wol"), opened);
+    }
+
+    @Test public void resetAfterAFiredComboLetsItFireAgain() {
+        Chords c = chords("106+107:wol");
+        List<String> opened = new ArrayList<>();
+        c.handle(L3, true, 0, opened::add);
+        c.handle(R3, true, 0, opened::add);
+        c.reset();   // both releases lost
+        c.handle(L3, true, 0, opened::add);
+        c.handle(R3, true, 0, opened::add);
+        assertEquals(Arrays.asList("wol", "wol"), opened);
+    }
+
     @Test public void magicPacket() {
         byte[] p = WakeOnLan.packet("a1:b2:c3:d4:e5:f6");
         assertEquals(102, p.length);

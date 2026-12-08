@@ -65,6 +65,16 @@ final class Chords {
         return chords.isEmpty();
     }
 
+    /**
+     * Forgets the buttons held. For when a release may never come (the controller went away, the screen went off):
+     * a button left "down" would make the other one alone fire the combo, and lose that one's own job.
+     */
+    void reset() {
+        down.clear();
+        used.clear();
+        for (Chord c : chords) c.fired = false;
+    }
+
     /** True when the key is part of a combo (the caller swallows it); opens a combo this press completes. */
     boolean handle(int keyCode, boolean isDown, int repeatCount, Consumer<String> open) {
         return handle(keyCode, isDown, repeatCount, open, key -> { });

@@ -13,6 +13,7 @@ the input this script set last (see LAST_INPUT).
 
 Called by ~/.local/bin/chromecast-sleep-endpoint.py (GET /display/<mode>/<token>) and by the
 GNOME shortcut Super+F8. The TV input is switched with ~/Projects/chromecast-hisense-setup/vidaa-control.
+The input is sent in the background; when the TV could not be reached, the reason is in TV_LOG.
 """
 import os
 import shutil
@@ -34,6 +35,9 @@ TV_INPUT = {"tv": "HDMI1", "desk": "HDMI2"}
 # flips this instead. It goes stale when the TV remote changes the input: then one press re-sends the
 # input the TV already shows, and the next one flips it.
 LAST_INPUT = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pc-display/last-input"
+# Why the TV input could not be sent, one dated line per failure (the newest 200). The send runs in the
+# background after this script has answered, so this file is the only place the reason can go.
+TV_LOG = LAST_INPUT.with_name("tv-input.log")
 
 
 def gnome_display():
@@ -78,28 +82,73 @@ def last_input():
 
 def resumed_recently(seconds=90):
     """True when this PC woke from sleep in the last `seconds` (systemd logs the suspend unit on resume)."""
-    r = subprocess.run(["journalctl", "-b", "-q", "-u", "systemd-suspend.service", "-o", "short-unix",
-                        "-n", "1", "--no-pager"], capture_output=True, text=True, timeout=10)
     try:
+        r = subprocess.run(["journalctl", "-b", "-q", "-u", "systemd-suspend.service", "-o", "short-unix",
+                            "-n", "1", "--no-pager"], capture_output=True, text=True, timeout=10)
         return time.time() - float(r.stdout.split()[0]) < seconds
-    except (IndexError, ValueError):
+    except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+        # A slow or missing journal must not turn the button press into a traceback: plain toggle then.
         return False
+
+
+def send_tv_input(mode, before):
+    """The background half of set_tv_input: runs hisense.py, and when the TV did not get the input, writes
+    the reason to TV_LOG and puts LAST_INPUT back to `before`."""
+    # The TV's network comes up some seconds after its screen, and this runs just as PC and TV wake up:
+    # let hisense.py keep trying for longer than its own default.
+    env = dict(os.environ)
+    env.setdefault("HISENSE_WAIT", "25")
+    try:
+        # 90 s: hisense.py may queue behind an earlier press (WAIT + 15 s) and then wait WAIT itself.
+        r = subprocess.run([str(VIDAA / "venv/bin/python"), "-I", str(VIDAA / "hisense.py"), "source",
+                            TV_INPUT[mode]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.PIPE, text=True, env=env, timeout=90)
+        rc, why = r.returncode, (r.stderr.strip().splitlines() or [""])[-1]
+    except (OSError, subprocess.SubprocessError) as e:
+        rc, why = 1, "hisense.py: %s" % e
+    if rc != 0 and last_input() == mode:
+        # The TV never got it. Forget it again, or the next toggle outside GNOME would flip away from an
+        # input the TV never showed and the button would need pressing twice more.
+        try:
+            if before in TV_INPUT:
+                LAST_INPUT.write_text(before + "\n")
+            else:
+                LAST_INPUT.unlink()
+        except OSError:
+            pass
+    if rc != 0 or why:
+        try:
+            old = TV_LOG.read_text().splitlines()[-199:] if TV_LOG.exists() else []
+            line = "%s %s (%s): %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), mode, TV_INPUT[mode],
+                                       why or "hisense.py exit %d" % rc)
+            TV_LOG.write_text("\n".join(old + [line]) + "\n")
+        except OSError:
+            pass
+    return rc
 
 
 def set_tv_input(mode):
     """Sends the TV input in the background (the TV can take a few seconds to answer) and remembers it."""
-    try:
-        subprocess.Popen([str(VIDAA / "venv/bin/python"), "-I", str(VIDAA / "hisense.py"), "source",
-                          TV_INPUT[mode]],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError as e:
-        print("hisense.py: %s" % e, file=sys.stderr)
+    before = last_input()
+    if not (VIDAA / "hisense.py").exists():
+        print("hisense.py: %s is missing" % (VIDAA / "hisense.py"), file=sys.stderr)
         return False
+    # Remembered before the send starts, so a quick second press toggles back, and so the background half
+    # (which puts `before` back when the TV did not get it) never runs ahead of this write.
     try:
         LAST_INPUT.parent.mkdir(parents=True, exist_ok=True)
         LAST_INPUT.write_text(mode + "\n")
     except OSError:
         pass  # only toggle outside GNOME reads it
+    try:
+        # A second copy of this script does the sending (send_tv_input). It is detached and has no pipes, so
+        # the endpoint that called this one is answered at once and is not kept waiting for the TV.
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "_tv-input", mode, before],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError as e:
+        print("hisense.py: %s" % e, file=sys.stderr)
+        return False
     return True
 
 
@@ -125,6 +174,8 @@ def main(argv):
     if cmd == "status":
         print(status())
         return 0
+    if cmd == "_tv-input" and len(argv) > 2 and argv[2] in TV_INPUT:   # set_tv_input's background half
+        return send_tv_input(argv[2], argv[3] if len(argv) > 3 else "")
     if cmd not in LAYOUTS and cmd != "toggle":
         print(__doc__, file=sys.stderr)
         return 2

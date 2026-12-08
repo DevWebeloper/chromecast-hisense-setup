@@ -36,6 +36,8 @@ public class InputKeyService extends AccessibilityService {
     private boolean consumeVolumeKeys;
     /** Stops key filtering while a game controller is connected or after a volume change; null unless gamepad_passthrough or volume_pauses_filter, and key_filter. */
     private GamepadPassthrough gamepads;
+    /** Ends presses whose release got lost: the controller went away, or the screen went off. */
+    private StaleKeys staleKeys;
     /** The bound helper, for global actions Home's own key path asks for (RemoteKeys). */
     static InputKeyService running;
     // static: the TV keeps one connection per client id, so a second bridge would keep kicking the first off.
@@ -62,6 +64,13 @@ public class InputKeyService extends AccessibilityService {
         frontAppScancodes = RemoteKeys.parseFrontAppScancodes(config.appKeys);
         // gamepad_passthrough and volume_pauses_filter, off by default.
         if (gamepads == null) gamepads = GamepadPassthrough.start(this, config);
+        // Once per helper, as above: Android can connect it again without destroying it first.
+        if (staleKeys == null) {
+            staleKeys = StaleKeys.start(this, () -> {
+                Chords combos = chords;
+                if (combos != null) combos.reset();
+            });
+        }
         if (hisense != null) hisense.stop();
         hisense = null;
         String host = getString(R.string.hisense_host).trim();
@@ -135,6 +144,7 @@ public class InputKeyService extends AccessibilityService {
         if (running == this) running = null;
         RemoteKeys.release(this);
         if (gamepads != null) gamepads.stop();
+        if (staleKeys != null) staleKeys.stop();
         if (hisense != null) hisense.stop();
         if (consumeVolumeKeys) VolumeKeys.stop();
         super.onDestroy();

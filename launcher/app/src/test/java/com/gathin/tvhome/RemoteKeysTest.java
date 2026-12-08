@@ -229,6 +229,53 @@ public class RemoteKeysTest {
         }
     }
 
+    @Test public void resetEndsAPressSoALateUpOpensNothing() {
+        Remote remote = new Remote();
+        // Held when the screen goes off: the hold must not fire, and neither may the UP if it still arrives.
+        remote.down("1:102:0", 1000, "hold");
+        remote.presses.reset();
+        assertTrue(remote.holds.isEmpty());
+        remote.holdTimeout();
+        remote.up("1:102:0", 1300, 1000, "tap", "hold");
+        // The same for a button with no hold target.
+        remote.down("1:103:0", 2000, null);
+        remote.presses.reset();
+        remote.up("1:103:0", 2100, 2000, "tap", null);
+        assertTrue(remote.opened.isEmpty());
+        // The next press works as usual.
+        remote.down("1:102:0", 3000, "hold");
+        remote.up("1:102:0", 3100, 3000, "tap", "hold");
+        remote.down("1:102:0", 4000, "hold");
+        remote.holdTimeout();
+        remote.up("1:102:0", 4700, 4000, "tap", "hold");
+        assertEquals(Arrays.asList("tap", "hold"), remote.opened);
+    }
+
+    @Test public void resetLeavesFinishedPressesAlone() {
+        Remote remote = new Remote();
+        remote.down("1:102:0", 1000, "hold");
+        remote.up("1:102:0", 1100, 1000, "tap", "hold");
+        remote.presses.reset();
+        remote.presses.reset();   // both helpers call it
+        remote.down("1:102:0", 2000, "hold");
+        remote.up("1:102:0", 2100, 2000, "tap", "hold");
+        assertEquals(Arrays.asList("tap", "tap"), remote.opened);
+    }
+
+    @Test public void aGoneDevicesHoldIsCancelledAndOthersStay() {
+        Remote remote = new Remote();
+        remote.down("7:102:0", 1000, "pad.hold");
+        remote.down("17:102:0", 1000, "other.hold");   // its id only ends in 7
+        remote.presses.forget("7:");
+        assertEquals(1, remote.holds.size());
+        remote.holdTimeout();
+        assertEquals(Arrays.asList("other.hold"), remote.opened);
+        // The controller comes back under a new id and works at once.
+        remote.down("9:102:0", 5000, "pad.hold");
+        remote.up("9:102:0", 5100, 5000, "pad.tap", "pad.hold");
+        assertEquals(Arrays.asList("other.hold", "pad.tap"), remote.opened);
+    }
+
     @Test public void chordedKeysKeepTheirOwnHold() {
         Remote remote = new Remote();
         remote.down("1:190:0", 1000, "a.hold");

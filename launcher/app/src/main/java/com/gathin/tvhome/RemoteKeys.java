@@ -17,6 +17,7 @@ import android.view.KeyEvent;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -258,6 +259,26 @@ final class RemoteKeys {
     }
 
     /**
+     * The screen went off or came back on. A button held across that never sends its UP (keys pressed while the
+     * device sleeps don't reach the helpers), so every press ends here: a pending hold is cancelled, a held volume
+     * button stops stepping, and a release that still comes late opens nothing.
+     */
+    static void reset() {
+        if (presses != null) presses.reset();
+        volumeHeld.clear();   // each Runnable sees its button is no longer held and stops
+    }
+
+    /**
+     * A controller or remote went away (it fell asleep, Bluetooth dropped) and can't let go of a button any more.
+     * It comes back under a new device id, so its records would also pile up, one set for every reconnection.
+     */
+    static void deviceGone(int deviceId) {
+        String device = deviceId + ":";
+        if (presses != null) presses.forget(device);
+        volumeHeld.keySet().removeIf(button -> button.startsWith(device));
+    }
+
+    /**
      * Each button's presses, kept per device, keycode and scancode: KeyEvent.getDownTime() can't tell presses apart,
      * since a key pressed together with another can report the other's. Both services get every event, so a DOWN
      * or UP whose event time was already seen for that button is the other service's copy and is skipped. One small
@@ -318,6 +339,28 @@ final class RemoteKeys {
                 press.hold = null;
                 press.fired = true;   // the press is over: an UP that still comes later opens nothing
             }
+        }
+
+        /** Ends every press. The records stay: dropped, a late UP would count as one without its DOWN and open the tap. */
+        void reset() {
+            for (Press press : buttons.values()) end(press);
+        }
+
+        /** Drops the records of a device that is gone (their names start with its id and a colon). */
+        void forget(String device) {
+            for (Iterator<Map.Entry<String, Press>> i = buttons.entrySet().iterator(); i.hasNext();) {
+                Map.Entry<String, Press> entry = i.next();
+                if (!entry.getKey().startsWith(device)) continue;
+                end(entry.getValue());
+                i.remove();
+            }
+        }
+
+        private void end(Press press) {
+            if (press.hold != null) timer.cancel(press.hold);
+            press.hold = null;
+            press.owners.clear();
+            press.fired = true;   // as in release(): an UP that still comes later opens nothing
         }
 
         void up(String button, long eventTime, long downTime, boolean canceled, String app, String holdApp,
@@ -428,11 +471,13 @@ final class RemoteKeys {
             return true;
         }
         if (target.startsWith("tvsource:")) {
+            // The result is not needed here: when the TV is not connected the bridge keeps the change for when it
+            // is back, and says both that and a change that never went through on screen itself.
             InputKeyService.tvSource(target.substring("tvsource:".length()).trim());
             return true;
         }
         if (target.startsWith("http://")) {
-            LanGet.send(target);
+            LanGet.send(ctx, target);
             return true;
         }
         if (!isAction(target)) return false;

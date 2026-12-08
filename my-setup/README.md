@@ -20,10 +20,20 @@ addresses are left out: put your own in where you see `<pc-ip>`, `<pc-mac>`, `<t
   - sends the TV's own Netflix button to Stremio and Prime Video to YouTube, on the Chromecast;
   - sends the Shahid button to the Chromecast's Home, unless the TV is on another input (the PC);
   - sends controller volume and mute to the TV itself.
+
+  It pings the TV, so a TV that went to standby or lost power is noticed (about 8 s after a button press,
+  within 30 s when idle), and it connects again by itself (at once when a button asks for the TV). While the
+  TV is away, volume and mute fall back to
+  the Chromecast; an input change is sent if the TV is back within 20 s (after 2 s of waiting a message says
+  "TV not reachable, trying…"), else a second message says it was not.
+  `adb logcat -s HisenseBridge` shows why, also when the TV wants pairing again.
 - [`tv/hisense.py`](tv/hisense.py) controls the TV from the PC: `info`, `key KEY_POWER`, `source HDMI1`.
   It needs `paho-mqtt` and the TV's client certificate in `tv/keys/`: the same public certificate the
   launcher carries in `launcher/app/src/main/res/raw/hisense_client_*.pem` (from the open-source Hisense remote projects). It uses a different client ID from the
   launcher, so both can stay connected. The first time, run `hisense.py pair` and type the code the TV shows.
+  A TV that is off or still starting is tried for 10 s (`HISENSE_WAIT=<seconds>` changes that). On failure it
+  prints one line saying why and exits 1. `pc-display` runs it in the background with a 25 s wait; when the
+  TV did not take the input, the reason goes to `~/.cache/pc-display/tv-input.log`.
 
 **PC (CachyOS, GNOME, Wayland)**
 - [`pc/chromecast-sleep-endpoint.py`](pc/chromecast-sleep-endpoint.py), a user service on port 8377
@@ -63,6 +73,11 @@ addresses are left out: put your own in where you see `<pc-ip>`, `<pc-mac>`, `<t
 
 The D-pad cannot be remapped on the Chromecast: it arrives as stick movement, not as buttons.
 
+When LB or RB is pressed again within 2 seconds, the request to the PC is not sent again, so mashing switches the
+PC screens once (the wake packet and the TV input still go out on every press). The Chromecast shows a short
+message while the PC is still waking ("Waiting for the PC…", again on a later press that finds the first one
+still unanswered), and when the PC answers with an error or does not answer.
+
 ## The launcher changes on this branch
 
 All in `launcher/`, each off unless a theme or `config.xml` uses it:
@@ -71,6 +86,10 @@ All in `launcher/`, each off unless a theme or `config.xml` uses it:
   `volup`, `voldown` (volume repeats while held), `mute`, `sleep`, `powermenu`.
 - Two-button combos `KEY+KEY:target`; a combo button pressed alone still runs its own entry.
 - Targets `wol:<mac>`, `tvsource:HDMI1`, `http://host:port/path`, and several targets in a row: `a ; b`.
+- An `http://` request is sent at most once: it waits up to 45 s for a PC that is waking, never repeats a request
+  the PC already got, and drops presses of the same button that come within 2 s (a burst).
+- Held buttons are forgotten when the controller disconnects or the screen goes off, so a lost release cannot
+  leave a combo half pressed.
 
 ## Setting it up again
 

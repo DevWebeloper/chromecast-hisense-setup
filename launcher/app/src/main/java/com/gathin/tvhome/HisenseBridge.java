@@ -1,8 +1,12 @@
 package com.gathin.tvhome;
 
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Base64;
 import android.util.Log;
+import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -33,6 +37,10 @@ import javax.net.ssl.X509TrustManager;
  * Config: hisense_host (empty = off, "auto" = find it), hisense_hdmi, hisense_app_map in config.xml.
  * The TV's address is not fixed (DHCP hands it a new one after a power cut), so when it stops answering the bridge
  * looks for port 36669 on this device's own subnet and remembers what it found.
+ * The TV also goes away without saying so (standby, a power cut, a restart). The bridge pings it, so a dead
+ * connection is noticed in seconds; it then connects again by itself, at once when a button asks for the TV. A key
+ * pressed meanwhile is not kept (sendKey says false and the caller falls back); an input change is, for a short
+ * while (Link.PENDING_MS).
  */
 final class HisenseBridge implements Runnable {
     private static final String TAG = "HisenseBridge";
@@ -51,7 +59,40 @@ final class HisenseBridge implements Runnable {
     private final String[] dialNames, targets;
     private final boolean[] wasRunning;
     private volatile boolean running = true;
+    /** Where commands are written; null whenever the TV has not (yet) accepted a connection. */
     private volatile OutputStream out;
+    /** The connection behind `out`, also while it is still being set up, so stop() can close it. */
+    private volatile java.net.Socket sock;
+    private final Link link = new Link();
+    private SSLContext tlsContext;
+    private static final byte[] PINGREQ = {(byte) 0xC0, 0};
+    /** Until the TV has accepted the connection, wait no longer than this for each answer (it may be starting up). */
+    private static final int HELLO_MS = 10_000;
+    /** How often the reader looks up from waiting for the TV, to send a ping or to see that one went unanswered. */
+    private static final int TICK_MS = 3_000;
+    /** A connection that lasted this long was a good one: the next loss starts again with the short waits. */
+    private static final long STABLE_MS = 30_000;
+    /** No real packet from the TV is anywhere near this; a larger length means the stream is garbled. */
+    private static final int MAX_PACKET = 1 << 20;
+    private final Object kickLock = new Object();
+    private boolean kicked;
+    private volatile boolean heardState;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable notSwitched = this::tellNotSwitched;
+    private final Runnable trying = this::tellTrying;
+    /** How long a button's input change may wait for the TV before the screen says so; a reconnect takes 1-2 s. */
+    private static final long TRYING_MS = 2_000;
+    /** Main thread only: when tellTrying last showed its message. */
+    private long toldTryingAt;
+    // One thread sends the keys and input changes, in the order they were pressed (a thread per press, as before,
+    // could swap two volume steps). It ends itself when idle, and for good at stop().
+    private final java.util.concurrent.ThreadPoolExecutor sender = new java.util.concurrent.ThreadPoolExecutor(
+            1, 1, 30, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<>(),
+            r -> {
+                Thread t = new Thread(r, "hisense-send");
+                t.setDaemon(true);
+                return t;
+            });
     private volatile long fastPollUntil;
     private int dialErrors;
     // An app the TV opened that DIAL cannot name (Shahid VIP's button): it reports menu 6 = 13 but, unlike
@@ -80,6 +121,7 @@ final class HisenseBridge implements Runnable {
             targets[i] = kv.length > 1 ? kv[1].trim() : "";
         }
         wasRunning = new boolean[appMap.length];
+        sender.allowCoreThreadTimeOut(true);
     }
 
     void start() {
@@ -98,27 +140,39 @@ final class HisenseBridge implements Runnable {
      */
     private void dialLoop() {
         while (running) {
-            for (int i = 0; i < dialNames.length; i++) {
-                String state = dialState(dialNames[i]);
-                if (state == null) continue;
-                dialErrors = 0;
-                boolean now = "running".equals(state);
-                if (now && !wasRunning[i]) redirect(i);
-                wasRunning[i] = now;
-            }
-            long since = unnamedAppSince;
-            if (since > 0 && System.currentTimeMillis() - since > 2_500) {
-                unnamedAppSince = 0;
-                String source = tvSource;
-                if (source != null && !source.equalsIgnoreCase(hdmi)) {
-                    // On another input (a PC on HDMI1): a source that loses its signal, as a PC does when it
-                    // restarts, reads the same as the Shahid button. Leave the TV where the person put it.
-                    if (!sawMenu27) Log.i(TAG, "unnamed app while on " + source + ": staying there");
-                } else if (!sawMenu27 && lastRedirect < since) {
-                    goHome();
-                }
+            try {
+                dialPoll();
+            } catch (RuntimeException e) {
+                // One failed redirect (an app that cannot be started) must not end this thread: nothing would
+                // watch the TV's app buttons any more, and nothing would say so.
+                Log.w(TAG, "dial: " + e);
             }
             sleep(System.currentTimeMillis() < fastPollUntil ? 150 : 500);
+        }
+    }
+
+    private void dialPoll() {
+        for (int i = 0; i < dialNames.length; i++) {
+            String state = dialState(dialNames[i]);
+            if (state == null) continue;
+            dialErrors = 0;
+            boolean now = "running".equals(state);
+            // Marked before the redirect, so a redirect that fails is not tried again twice a second.
+            boolean started = now && !wasRunning[i];
+            wasRunning[i] = now;
+            if (started) redirect(i);
+        }
+        long since = unnamedAppSince;
+        if (since > 0 && System.currentTimeMillis() - since > 2_500) {
+            unnamedAppSince = 0;
+            String source = tvSource;
+            if (source != null && !source.equalsIgnoreCase(hdmi)) {
+                // On another input (a PC on HDMI1): a source that loses its signal, as a PC does when it
+                // restarts, reads the same as the Shahid button. Leave the TV where the person put it.
+                if (!sawMenu27) Log.i(TAG, "unnamed app while on " + source + ": staying there");
+            } else if (!sawMenu27 && lastRedirect < since) {
+                goHome();
+            }
         }
     }
 
@@ -136,12 +190,9 @@ final class HisenseBridge implements Runnable {
     }
 
     private void switchToHdmi() {
-        tvSource = hdmi;
-        try {
-            publish("/remoteapp/tv/ui_service/" + CLIENT_ID + "/actions/changesource", "{\"sourceid\":\"" + hdmi + "\"}");
-        } catch (IOException e) {
-            Log.w(TAG, "changesource: " + e);
-        }
+        // Sent on this (the DIAL) thread when the TV is connected, so it still goes out before the DIAL stop that
+        // follows. Not connected (the TV's MQTT side can be down while DIAL answers): sent when it is back.
+        if (wantSource(hdmi)) flushWanted();
     }
 
     private void redirect(int i) {
@@ -271,41 +322,133 @@ final class HisenseBridge implements Runnable {
 
     void stop() {
         running = false;
-        OutputStream o = out;
-        if (o != null) try {
-            o.close();
-        } catch (IOException ignored) {
+        main.removeCallbacks(notSwitched);
+        main.removeCallbacks(trying);
+        sender.shutdownNow();
+        kick();   // ends the reader's wait between two attempts
+        java.net.Socket s = sock;
+        // Not on the caller's (main) thread: closing a TLS connection writes a goodbye to the network, which
+        // Android does not allow there. Closing it is what gets the reader thread out of its read.
+        if (s != null) new Thread(() -> close(s), TAG + "-close").start();
+    }
+
+    private static void close(java.net.Socket s) {
+        if (s != null) try {
+            s.close();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Milliseconds that keep counting while the device sleeps, so a wait cannot look shorter than it was. */
+    private static long now() {
+        return SystemClock.elapsedRealtime();
+    }
+
+    /**
+     * How long to wait before connecting again after `failures` attempts or short-lived connections in a row.
+     * Quick at first, since a TV that dropped the link is usually back at once; then no faster than every 10 s,
+     * as before. A TV that refused this client is asked once a minute: only pairing changes its answer.
+     */
+    static long retryDelay(int failures, boolean refused) {
+        if (refused) return 60_000;
+        if (failures <= 1) return 1_000;
+        if (failures == 2) return 2_000;
+        return failures == 3 ? 5_000 : 10_000;
+    }
+
+    /** Why the TV said no in its CONNACK (the packet body), in words for the log; null when it said yes. */
+    static String connackError(byte[] ack) {
+        if (ack == null || ack.length < 2) return "broken CONNACK";
+        if (ack[1] == 0) return null;
+        if (ack[1] == 4 || ack[1] == 5) {
+            return "the TV refused this remote (code " + ack[1] + "): it has to be paired again"
+                    + " (vidaa-control/hisense.py pair)";
+        }
+        return "the TV refused the connection (code " + ack[1] + ")";
+    }
+
+    /** Waits `ms`, or only until a button asks for the TV (kick), but at least a second since the wait began. */
+    private void pause(long ms) {
+        long start = now(), end = start + ms;
+        synchronized (kickLock) {
+            while (running) {
+                long left = (kicked ? Math.min(end, start + 1_000) : end) - now();
+                if (left <= 0) break;
+                try {
+                    kickLock.wait(left);
+                } catch (InterruptedException e) {
+                    break;
+                }
+            }
+            kicked = false;
+        }
+    }
+
+    private void kick() {
+        synchronized (kickLock) {
+            kicked = true;
+            kickLock.notifyAll();
         }
     }
 
     @Override
     public void run() {
+        int failures = 0;
         while (running) {
             String h = host;
             if (h == null) {
-                if (!rediscover()) sleep(10_000);
+                if (!rediscover()) pause(10_000);
                 continue;
             }
-            try (SSLSocket s = (SSLSocket) tls().getSocketFactory().createSocket()) {
+            long up = 0;
+            boolean refused = false;
+            SSLSocket s = null;
+            try {
+                if (tlsContext == null) tlsContext = tls();   // once: it only reads the bundled certificate
+                s = (SSLSocket) tlsContext.getSocketFactory().createSocket();
+                sock = s;
                 s.connect(new java.net.InetSocketAddress(h, 36669), 3_000);
-                s.setSoTimeout(45_000);
+                // A TV that is still starting up takes the connection and then says nothing: give up soon.
+                s.setSoTimeout(HELLO_MS);
                 s.startHandshake();
-                out = s.getOutputStream();
+                OutputStream o = s.getOutputStream();
                 DataInputStream in = new DataInputStream(s.getInputStream());
-                send(connectPacket());
+                // stop() may have come during the handshake. The bridge that replaces this one uses the same
+                // client id, and the TV keeps one connection per id: saying hello now would throw the new one out.
+                if (!running) break;
+                o.write(connectPacket());
+                o.flush();
                 if ((in.readUnsignedByte() >> 4) != 2) throw new IOException("no CONNACK");
-                byte[] ack = read(in);
-                if (ack.length < 2 || ack[1] != 0) throw new IOException("refused " + (ack.length > 1 ? ack[1] : -1));
+                String no = connackError(read(in));
+                if (no != null) {
+                    refused = true;
+                    throw new IOException(no);
+                }
+                s.setSoTimeout(TICK_MS);
+                link.connected(now());
+                heardState = false;
+                // Only now may keys go out (sendKey looks at `out`): the TV ignores what comes before its yes.
+                out = o;
                 send(subscribePacket("/remoteapp/mobile/#"));
                 // Ask which input is on now; the answer comes back as a state message (onPublish).
                 publish("/remoteapp/tv/ui_service/" + CLIENT_ID + "/actions/gettvstate", "");
+                if (link.probe(now(), true)) send(PINGREQ);   // learn at once whether this TV answers pings
                 Log.i(TAG, "connected to " + h);
                 ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(PREF_HOST, h).apply();
-                long lastPing = System.currentTimeMillis();
+                up = now();
+                flushWanted();   // an input change pressed while the TV was away
+                boolean hinted = false;
                 while (running) {
-                    if (System.currentTimeMillis() - lastPing > 25_000) {
-                        send(new byte[]{(byte) 0xC0, 0});
-                        lastPing = System.currentTimeMillis();
+                    long t = now();
+                    // A TV that went to standby or lost power does not close the connection: only its silence
+                    // after a ping shows it, and without this check `out` would stay set and every key vanish.
+                    String dead = link.dead(t);
+                    if (dead != null) throw new IOException(dead);
+                    if (link.pingDue(t)) send(PINGREQ);
+                    if (!hinted && !heardState && t - up > 10_000) {
+                        hinted = true;
+                        Log.w(TAG, "connected, but the TV has not said which input is on: if keys do nothing, it may"
+                                + " have to be paired again (vidaa-control/hisense.py pair)");
                     }
                     int head;
                     try {
@@ -314,14 +457,26 @@ final class HisenseBridge implements Runnable {
                         continue;
                     }
                     byte[] body = read(in);
+                    if (link.inbound(now(), (head >> 4) == 13)) {
+                        Log.i(TAG, "the TV answers pings: a dead connection is noticed within "
+                                + (Link.PING_MS + Link.PROBE_MS + TICK_MS) / 1000 + " s");
+                    }
                     if ((head >> 4) == 3) onPublish(head, body);
                 }
             } catch (Exception e) {
                 Log.w(TAG, "connection: " + e);
+            } finally {
+                out = null;
+                sock = null;
+                link.lost();
+                close(s);
             }
-            out = null;
-            // TV off, rebooting or at a new address: look for it, else try again later.
-            if (running && !rediscover()) sleep(10_000);
+            if (!running) break;
+            failures = up > 0 && now() - up >= STABLE_MS ? 0 : failures + 1;
+            // TV off, restarting or at a new address. The same address first (a dropped connection is usually
+            // back at once); look for the TV elsewhere only when that failed twice.
+            if (failures >= 2 && rediscover()) continue;
+            pause(retryDelay(failures, refused));
         }
     }
 
@@ -343,6 +498,7 @@ final class HisenseBridge implements Runnable {
         String payload = new String(b, 2 + tlen + (((head >> 1) & 3) > 0 ? 2 : 0),
                 b.length - 2 - tlen - (((head >> 1) & 3) > 0 ? 2 : 0), StandardCharsets.UTF_8).replaceAll("\\s+", "");
         if (!picture) {
+            heardState = true;
             String source = sourceOf(payload);
             if (source != null) tvSource = source;
             return;
@@ -366,42 +522,223 @@ final class HisenseBridge implements Runnable {
     /**
      * Presses one of the TV remote's keys on the TV itself (KEY_VOLUMEUP, KEY_VOLUMEDOWN, KEY_MUTE), so a game
      * controller changes the TV's volume rather than the Chromecast's own output level. Sent off the caller's
-     * (main) thread. False when there is no connection to the TV, for the caller to fall back.
+     * (main) thread. False when there is no connection to the TV, for the caller to fall back. A key is never
+     * kept for later: a volume step that arrives seconds late is worse than none.
      */
     boolean sendKey(String key) {
-        if (out == null) return false;
-        new Thread(() -> {
-            try {
-                publish("/remoteapp/tv/remote_service/" + CLIENT_ID + "/actions/sendkey", key);
-            } catch (IOException e) {
-                Log.w(TAG, "sendkey " + key + ": " + e);
-            }
-        }, "hisense-key").start();
+        if (!running) return false;
+        if (out == null) {
+            kick();   // someone is at the TV: try it now, not at the end of the wait
+            return false;
+        }
+        try {
+            sender.execute(() -> {
+                try {
+                    publish("/remoteapp/tv/remote_service/" + CLIENT_ID + "/actions/sendkey", key);
+                    // A dead connection still takes the bytes. A ping behind the key finds that out, so the next
+                    // presses fall back instead of vanishing as well.
+                    if (link.probe(now(), false)) send(PINGREQ);
+                } catch (IOException e) {
+                    Log.w(TAG, "sendkey " + key + ": " + e);
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            return false;   // stop() came in between
+        }
         return true;
     }
 
-    /** Switches the TV to one of its inputs ("HDMI1", "HDMI2", "TV"); false when there is no connection. */
+    /**
+     * Switches the TV to one of its inputs ("HDMI1", "HDMI2", "TV"). False when there is no connection right now;
+     * the change is sent as soon as the TV is back if that is within Link.PENDING_MS. A message on screen says it
+     * is being tried when that takes longer than TRYING_MS, and a second one says so when it was never sent.
+     */
     boolean changeSource(String sourceId) {
-        if (out == null) return false;
-        tvSource = sourceId;   // the TV's own state message confirms it a moment later
-        new Thread(() -> {
-            try {
-                publish("/remoteapp/tv/ui_service/" + CLIENT_ID + "/actions/changesource",
-                        "{\"sourceid\":\"" + sourceId.replace("\"", "") + "\"}");
-            } catch (IOException e) {
-                Log.w(TAG, "changesource " + sourceId + ": " + e);
-            }
-        }, "hisense-source").start();
+        if (!wantSource(sourceId)) {
+            // Only when the TV is still away after TRYING_MS: right after the Chromecast wakes the bridge is just
+            // connecting again, and the change goes out a second or two later without a word. Posted, because the
+            // caller can be the DIAL thread (a cast that maps to an action) and a toast needs the main one.
+            if (running) main.postDelayed(trying, TRYING_MS);
+            return false;
+        }
+        try {
+            sender.execute(this::flushWanted);
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            return false;   // stop() came in between
+        }
         return true;
+    }
+
+    /** Notes the input to switch to (the newest wins); false when it has to wait for the TV to come back. */
+    private boolean wantSource(String sourceId) {
+        if (!running) return false;
+        link.want(sourceId, now());
+        main.removeCallbacks(notSwitched);
+        main.postDelayed(notSwitched, Link.PENDING_MS + 500);
+        if (out != null) return true;
+        kick();
+        return false;
+    }
+
+    /** Runs on the main thread when a button's input change still waits for the TV, so it does not look dead. */
+    private void tellTrying() {
+        long now = now();
+        // Not once per press: a toast stays about 2 s, and the ones made meanwhile would queue up behind it.
+        if (toldTryingAt != 0 && now - toldTryingAt < 3_000) return;
+        toldTryingAt = now;
+        try {
+            Toast.makeText(ctx, R.string.tv_source_trying, Toast.LENGTH_SHORT).show();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "toast: " + e);
+        }
+    }
+
+    /** Sends the input change that is waiting, if there is one and the TV is connected. */
+    private synchronized void flushWanted() {
+        if (out == null) return;
+        String s = link.toSend(now());
+        if (s == null) return;
+        try {
+            publish("/remoteapp/tv/ui_service/" + CLIENT_ID + "/actions/changesource",
+                    "{\"sourceid\":\"" + s.replace("\"", "") + "\"}");
+            tvSource = s;   // the TV's own state message confirms it a moment later
+            link.sent(s);
+            main.removeCallbacks(trying);   // it went out in time: nothing to say
+            // Always with a ping behind it: the TV's answer tells a change that arrived from one written into a
+            // dead connection, which is sent again after the reconnect.
+            if (link.probe(now(), true)) send(PINGREQ);
+        } catch (IOException e) {
+            Log.w(TAG, "changesource " + s + ": " + e + " (sent again if the TV is back in time)");
+        }
+    }
+
+    /** Runs on the main thread a little after Link.PENDING_MS: says so when the TV never took the input change. */
+    private void tellNotSwitched() {
+        String s = link.expired(now());
+        if (s == null) return;
+        Log.w(TAG, "the TV was not reachable for " + Link.PENDING_MS / 1000 + " s: input not changed to " + s);
+        try {
+            Toast.makeText(ctx, R.string.tv_source_not_changed, Toast.LENGTH_LONG).show();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "toast: " + e);
+        }
+    }
+
+    /**
+     * What the bridge knows about its connection to the TV: is it still alive, and is an input change waiting for
+     * it. Free of sockets and Android classes, so HisenseBridgeTest can drive it with a clock of its own. Times are
+     * milliseconds on one clock that only goes forward.
+     */
+    static final class Link {
+        /** A ping goes out this often. The TV drops a client it has not heard from for 1.5 x the 60 s keep-alive. */
+        static final long PING_MS = 20_000;
+        /** A ping the TV has not answered for this long: the connection is dead. */
+        static final long PROBE_MS = 6_000;
+        /** Heard from the TV this recently: a key needs no ping behind it. */
+        static final long FRESH_MS = 2_000;
+        /** An input change pressed while the TV is away is kept this long, then given up. */
+        static final long PENDING_MS = 20_000;
+
+        private long lastIn, lastPing, probeAt = -1;
+        private boolean pongSeen;
+        private String wanted;
+        private long wantedAt;
+        private boolean wantedSent;
+
+        /** The TV accepted a new connection. */
+        synchronized void connected(long now) {
+            lastIn = lastPing = now;
+            probeAt = -1;
+        }
+
+        /** The connection is gone. An input change written to it without an answer since counts as not sent. */
+        synchronized void lost() {
+            probeAt = -1;
+            wantedSent = false;
+        }
+
+        /** A packet came from the TV (`pong`: it answers a ping). True the first time this TV answers a ping. */
+        synchronized boolean inbound(long now, boolean pong) {
+            lastIn = now;
+            probeAt = -1;
+            if (wantedSent) {   // the connection outlived the input change written to it: the TV has it
+                wanted = null;
+                wantedSent = false;
+            }
+            if (!pong || pongSeen) return false;
+            pongSeen = true;
+            return true;
+        }
+
+        /** True when the regular ping is due; the caller sends it. */
+        synchronized boolean pingDue(long now) {
+            if (now - lastPing < PING_MS) return false;
+            lastPing = now;
+            if (probeAt < 0) probeAt = now;
+            return true;
+        }
+
+        /**
+         * After a command was written: true when a ping should follow it, to learn whether the TV is still there.
+         * Not while one is still unanswered, and for a key (`always` false) not while the TV was just heard.
+         */
+        synchronized boolean probe(long now, boolean always) {
+            if (probeAt >= 0 || (!always && now - lastIn < FRESH_MS)) return false;
+            probeAt = lastPing = now;
+            return true;
+        }
+
+        /**
+         * Why the connection counts as dead, or null while it does not. Only for a TV that has answered a ping
+         * before: one that never does (none is known) is left alone, as the bridge did before it pinged.
+         */
+        synchronized String dead(long now) {
+            if (!pongSeen || probeAt < 0 || now - probeAt < PROBE_MS) return null;
+            return "no answer from the TV for " + (now - probeAt) / 1000 + " s";
+        }
+
+        /** The person asked for this input. A newer wish replaces an older one. */
+        synchronized void want(String source, long now) {
+            wanted = source;
+            wantedAt = now;
+            wantedSent = false;
+        }
+
+        /** The input to send now, or null: none asked for, already written, or asked for too long ago. */
+        synchronized String toSend(long now) {
+            return wanted != null && !wantedSent && now - wantedAt <= PENDING_MS ? wanted : null;
+        }
+
+        /** `source` was written to the connection. Whether the TV got it shows at the next inbound() or lost(). */
+        synchronized void sent(String source) {
+            if (source.equals(wanted)) wantedSent = true;
+        }
+
+        /** Once PENDING_MS is over: the input that never went out, to tell the person (once); else null. */
+        synchronized String expired(long now) {
+            if (wanted == null || now - wantedAt <= PENDING_MS) return null;
+            String s = wantedSent ? null : wanted;
+            wanted = null;
+            wantedSent = false;
+            return s;
+        }
     }
 
     // --- minimal MQTT 3.1.1 (QoS 0 only) ---
 
     private synchronized void send(byte[] p) throws IOException {
         OutputStream o = out;
+        java.net.Socket s = sock;
         if (o == null) throw new IOException("not connected");
-        o.write(p);
-        o.flush();
+        try {
+            o.write(p);
+            o.flush();
+        } catch (IOException e) {
+            // Broken: close it, so the reader stops waiting on it and connects again now, not a ping later.
+            if (out == o) out = null;
+            close(s);
+            throw e;
+        }
     }
 
     private void publish(String topic, String payload) throws IOException {
@@ -441,7 +778,7 @@ final class HisenseBridge implements Runnable {
         v.write(b, 0, b.length);
     }
 
-    private static byte[] packet(int type, byte[] body) {
+    static byte[] packet(int type, byte[] body) {
         ByteArrayOutputStream p = new ByteArrayOutputStream();
         p.write(type);
         int len = body.length;
@@ -454,13 +791,18 @@ final class HisenseBridge implements Runnable {
         return p.toByteArray();
     }
 
-    private static byte[] read(DataInputStream in) throws IOException {
+    /** The rest of a packet after its first byte: the length, then that many bytes. */
+    static byte[] read(DataInputStream in) throws IOException {
         int len = 0, mul = 1, d;
         do {
+            if (mul > 128 * 128 * 128) throw new IOException("bad packet length");   // four length bytes at most
             d = in.readUnsignedByte();
             len += (d & 0x7f) * mul;
             mul *= 128;
         } while ((d & 0x80) != 0);
+        // A garbled length would ask for a huge array, and the OutOfMemoryError (not an Exception, so not caught
+        // in run) would end the reader thread for good. As an IOException it is just one more reconnect.
+        if (len > MAX_PACKET) throw new IOException("packet of " + len + " bytes");
         byte[] b = new byte[len];
         in.readFully(b);
         return b;

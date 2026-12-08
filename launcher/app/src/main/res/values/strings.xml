@@ -23,6 +23,13 @@
     <string name="offline">Offline</string>
     <string name="not_available">Not available on this TV</string>
     <string name="cant_open">Can\'t open %1$s</string>
+    <!-- "http://" app_keys targets (LanGet): the request to a PC on the local network. Never the address in these. -->
+    <string name="lan_get_waiting">Waiting for the PC…</string>
+    <string name="lan_get_no_answer">The PC did not answer</string>
+    <string name="lan_get_error">The PC answered with an error (%1$d)</string>
+    <!-- HisenseBridge: an input change (tvsource:) that waits for the TV, and one the TV never took. -->
+    <string name="tv_source_trying">TV not reachable, trying…</string>
+    <string name="tv_source_not_changed">The TV did not switch input</string>
     <string name="date_format">EEEE  d MMMM</string>
     <!-- Date next to the clock on Home; a locale can split it over two lines with \n. -->
     <string name="date_format_home" translatable="false">@string/date_format</string>

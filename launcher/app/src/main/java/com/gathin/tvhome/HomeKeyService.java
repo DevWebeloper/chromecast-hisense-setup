@@ -92,6 +92,8 @@ public class HomeKeyService extends AccessibilityService {
     private BroadcastReceiver screenOnReceiver;
     /** Stops key filtering while a game controller is connected or after a volume change; null unless gamepad_passthrough or volume_pauses_filter, and key_filter, or before the unlock. */
     private GamepadPassthrough gamepads;
+    /** Ends presses whose release got lost: the controller went away, or the screen went off. */
+    private StaleKeys staleKeys;
     /** Screen-off receiver while guard_off_in_standby is set; null otherwise. */
     private BroadcastReceiver standbyExit;
     /** disableSelf is how this service leaves for standby, not the user turning it off. */
@@ -157,6 +159,7 @@ public class HomeKeyService extends AccessibilityService {
             standbyExit = null;
         }
         if (gamepads != null) gamepads.stop();
+        if (staleKeys != null) staleKeys.stop();
         if (consumeVolumeKeys) VolumeKeys.stop();
         super.onDestroy();
     }
@@ -260,6 +263,7 @@ public class HomeKeyService extends AccessibilityService {
         holdAppScancodes = RemoteKeys.parseHoldAppScancodes(config.appKeys);
         // gamepad_passthrough and volume_pauses_filter, off by default.
         if (gamepads == null) gamepads = GamepadPassthrough.start(this, config);
+        if (staleKeys == null) staleKeys = StaleKeys.start(this, () -> { });   // this helper keeps no combos
     }
 
     /** A tap's target: the "front:" entry while the button's own app is already in front, else the usual one. */
