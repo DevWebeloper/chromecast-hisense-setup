@@ -101,11 +101,15 @@ final class HisenseBridge implements Runnable {
     private volatile long unnamedAppSince;
     private volatile boolean sawMenu27;
     private volatile long lastRedirect;
-    // The input the TV last reported ("HDMI1", "HDMI2", "TV"); null until it says. Ends in ".../ui_service/state".
+    // The TV's last state message (topic ends in ".../ui_service/state") and when it came. The unnamed-app rule
+    // asks afresh and trusts only an answer newer than the picture change: a remembered input goes stale when the
+    // input changes another way (the TV's own remote, the PC's hisense.py), and a stale one sent a PC's switch to
+    // SteamOS game mode (its HDMI signal blanks) to the Chromecast.
     private static final String TOPIC_STATE_END = "/ui_service/state";
     private static final Pattern STATE_SOURCE = Pattern.compile("\"statetype\":\"sourceswitch\"");
     private static final Pattern SOURCE_ID = Pattern.compile("\"sourceid\":\"([^\"]+)\"");
-    private volatile String tvSource;
+    private volatile String lastState;
+    private volatile long stateAt;
 
     /** appMap entries: "DialName=package", e.g. Netflix=com.stremio.one, AmazonInstantVideo=...youtube.tv */
     HisenseBridge(Context ctx, String host, String hdmi, String[] appMap) {
@@ -165,19 +169,56 @@ final class HisenseBridge implements Runnable {
         long since = unnamedAppSince;
         if (since > 0 && System.currentTimeMillis() - since > 2_500) {
             unnamedAppSince = 0;
-            String source = tvSource;
-            if (source != null && !source.equalsIgnoreCase(hdmi)) {
-                // On another input (a PC on HDMI1): a source that loses its signal, as a PC does when it
-                // restarts, reads the same as the Shahid button. Leave the TV where the person put it.
-                if (!sawMenu27) Log.i(TAG, "unnamed app while on " + source + ": staying there");
-            } else if (!sawMenu27 && lastRedirect < since) {
-                goHome();
+            if (!sawMenu27 && lastRedirect < since) {
+                String state = stateAt >= since ? lastState : null;
+                if (unnamedAppMeansHome(state, hdmi)) {
+                    goHome(state);
+                } else {
+                    // On another input (a PC on HDMI1): a source that loses its signal, as a PC does when it
+                    // restarts or changes mode, reads the same as the Shahid button. Leave the TV where it is.
+                    Log.i(TAG, "unnamed app, TV state " + shortState(state) + ": staying there");
+                }
             }
         }
     }
 
-    private void goHome() {
-        Log.i(TAG, "TV opened an unnamed app (Shahid button): back to " + hdmi + ", Chromecast home");
+    /**
+     * Whether an unnamed app is the Shahid button, going by the TV's answer to a state question asked when it
+     * appeared: the button opens an app ("statetype":"app"), or the TV is on this bridge's input. A PC's input that
+     * loses its signal stays that input; standby is "fake_sleep_*". No answer (null): stay, because a PC's switch
+     * must never end on the Chromecast. The cost: a Shahid press while the TV does not answer is not caught.
+     */
+    static boolean unnamedAppMeansHome(String state, String hdmi) {
+        if (state == null) return false;
+        if (state.contains("\"statetype\":\"app\"")) return true;
+        String source = sourceOf(state);
+        return source != null && source.equalsIgnoreCase(hdmi);
+    }
+
+    private static String shortState(String state) {
+        if (state == null) return "(no fresh answer)";
+        return state.length() > 120 ? state.substring(0, 120) + "..." : state;
+    }
+
+    /** Asks the TV for its state; the answer comes back as a state message (onPublish). */
+    private void askState() {
+        if (out == null) return;
+        try {
+            sender.execute(() -> {
+                try {
+                    publish("/remoteapp/tv/ui_service/" + CLIENT_ID + "/actions/gettvstate", "");
+                } catch (IOException e) {
+                    Log.w(TAG, "gettvstate: " + e);
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            // stop() came in between: no answer, so the unnamed app is left alone
+        }
+    }
+
+    private void goHome(String state) {
+        Log.i(TAG, "TV opened an unnamed app (Shahid button), TV state " + shortState(state) + ": back to " + hdmi
+                + ", Chromecast home");
         try {
             ctx.startActivity(new android.content.Intent(android.content.Intent.ACTION_MAIN)
                     .addCategory(android.content.Intent.CATEGORY_HOME)
@@ -499,8 +540,8 @@ final class HisenseBridge implements Runnable {
                 b.length - 2 - tlen - (((head >> 1) & 3) > 0 ? 2 : 0), StandardCharsets.UTF_8).replaceAll("\\s+", "");
         if (!picture) {
             heardState = true;
-            String source = sourceOf(payload);
-            if (source != null) tvSource = source;
+            lastState = payload;
+            stateAt = System.currentTimeMillis();
             return;
         }
         // Any picture change (a new app or input) means: look at DIAL closely for the next few seconds.
@@ -511,6 +552,7 @@ final class HisenseBridge implements Runnable {
             if ("13".equals(m.group(2))) {
                 unnamedAppSince = System.currentTimeMillis();
                 sawMenu27 = false;
+                askState();   // answered well inside the 2.5 s the rule waits
             } else {
                 unnamedAppSince = 0;   // back on an HDMI input
             }
@@ -601,7 +643,6 @@ final class HisenseBridge implements Runnable {
         try {
             publish("/remoteapp/tv/ui_service/" + CLIENT_ID + "/actions/changesource",
                     "{\"sourceid\":\"" + s.replace("\"", "") + "\"}");
-            tvSource = s;   // the TV's own state message confirms it a moment later
             link.sent(s);
             main.removeCallbacks(trying);   // it went out in time: nothing to say
             // Always with a ping behind it: the TV's answer tells a change that arrived from one written into a
